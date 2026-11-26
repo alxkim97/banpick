@@ -1,6 +1,7 @@
 // Champion roster + Tencent statistics, normalized into the shapes the app uses.
 import roster from '../data/champions.json' with { type: 'json' }
-import { TRAITS, parseTraits } from '../data/traits.js'
+import { TRAITS, guessTraitCode, parseTraits } from '../data/traits.js'
+import { COUNTERS, SYNERGY } from '../data/matchups.js'
 
 export const LANES = ['Baron', 'Jungle', 'Mid', 'Dragon', 'Support']
 export const RANKS = [
@@ -15,9 +16,31 @@ const POSITION = { 1: 'Mid', 2: 'Baron', 3: 'Dragon', 4: 'Support', 5: 'Jungle' 
 // Tencent's strength_level: 0 is the top tier.
 export const TIERS = ['S+', 'S', 'A', 'B', 'C', 'D']
 
-export const CHAMPIONS = roster.champions.map((c) => ({ ...c, traits: parseTraits(TRAITS[c.key]) }))
+// A champion with no hand-written traits gets a guess from its class, flagged so the app can say so.
+export const CHAMPIONS = roster.champions.map((c) => TRAITS[c.key]
+  ? { ...c, traits: parseTraits(TRAITS[c.key]) }
+  : { ...c, traits: { ...parseTraits(guessTraitCode(c.classes)), guessed: true } })
 export const CHAMP = Object.fromEntries(CHAMPIONS.map((c) => [c.id, c]))
+export const GUESSED = CHAMPIONS.filter((c) => c.traits.guessed)
 const BY_HERO_ID = Object.fromEntries(CHAMPIONS.map((c) => [c.heroId, c]))
+const ID_OF_KEY = Object.fromEntries(CHAMPIONS.map((c) => [c.key, c.id]))
+
+// Matchup tables keyed by id: COUNTERED_BY[x] = set of ids that are good into x.
+const ids = (list) => list.split(' ').map((k) => ID_OF_KEY[k]).filter(Boolean)
+export const COUNTERED_BY = Object.fromEntries(Object.entries(COUNTERS).filter(([k]) => ID_OF_KEY[k]).map(([k, v]) => [ID_OF_KEY[k], new Set(ids(v))]))
+export const SYNERGIES = new Map() // id -> Map(partnerId -> reason)
+for (const [k, partners, why] of SYNERGY) {
+  const a = ID_OF_KEY[k]
+  if (!a) continue
+  for (const b of ids(partners)) {
+    if (!SYNERGIES.has(a)) SYNERGIES.set(a, new Map())
+    if (!SYNERGIES.has(b)) SYNERGIES.set(b, new Map())
+    SYNERGIES.get(a).set(b, why)
+    if (!SYNERGIES.get(b).has(a)) SYNERGIES.get(b).set(a, why)
+  }
+}
+export const counters = (a, b) => !!COUNTERED_BY[b]?.has(a) // a is good into b
+export const synergyReason = (a, b) => SYNERGIES.get(a)?.get(b) ?? null
 
 export const rankLabel = (k) => RANKS.find((r) => r.key === k)?.label ?? k
 
@@ -25,6 +48,7 @@ export const rankLabel = (k) => RANKS.find((r) => r.key === k)?.label ?? k
 export function normalizeStats(raw) {
   if (!raw || raw.result !== 0 || !raw.data) throw new Error('Unexpected statistics format')
   const rows = []
+  const unknown = new Set() // hero ids Tencent lists that this build doesn't know (a newer champion)
   let date = ''
   for (const [rank, lanes] of Object.entries(raw.data)) {
     for (const [pos, list] of Object.entries(lanes)) {
@@ -32,7 +56,7 @@ export function normalizeStats(raw) {
       if (!lane || !Array.isArray(list)) continue
       for (const e of list) {
         const champ = BY_HERO_ID[e.hero_id]
-        if (!champ) continue
+        if (!champ) { unknown.add(String(e.hero_id)); continue }
         if (e.dtstatdate > date) date = e.dtstatdate
         rows.push({
           id: champ.id, rank, lane,
@@ -47,6 +71,7 @@ export function normalizeStats(raw) {
   return {
     date,
     rows,
+    unknown: [...unknown],
     get: (rank, lane, id) => idx.get(`${rank}|${lane}|${id}`),
     slice: (rank, lane) => rows.filter((r) => r.rank === rank && (!lane || r.lane === lane)),
     // Lanes a champion is actually played in at this rank, most-picked first.

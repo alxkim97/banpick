@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { formatStatDate } from './lib/data.js'
+import { GUESSED, formatStatDate } from './lib/data.js'
 import { emptyDraft } from './lib/draft.js'
 import { DEFAULT_WEIGHTS } from './lib/engine.js'
 import { useStats, useStored } from './lib/store.js'
@@ -66,6 +66,7 @@ export default function App() {
         </button>
       </header>
 
+      <NewChampNotice stats={stats} />
       <main className="main">
         {tab === 'draft' && <DraftView settings={settings} setSettings={setSettings} draft={draft} setDraft={setDraft} stats={stats} pool={pool} weights={weights} />}
         {tab === 'tiers' && <TierList settings={settings} setSettings={setSettings} stats={stats} pool={pool} onAddToPool={addToPool} />}
@@ -77,6 +78,18 @@ export default function App() {
         Banpick isn’t endorsed by Riot Games. · v{__APP_VERSION__}
       </footer>
       {toast && <div className="toast">{toast}</div>}
+    </div>
+  )
+}
+
+// New champions: one this build has no traits for (guessed from class), or one Tencent lists that this build doesn't know.
+function NewChampNotice({ stats }) {
+  const unknown = stats?.unknown?.length ?? 0
+  if (!GUESSED.length && !unknown) return null
+  return (
+    <div className="notice" role="status">
+      {GUESSED.length > 0 && <span>No hand-written draft traits yet for {GUESSED.map((c) => c.name).join(', ')}. Suggestions use a guess from the champion class.</span>}
+      {unknown > 0 && <span>Live stats include {unknown} champion{unknown > 1 ? 's' : ''} this version doesn’t know yet. Update Banpick (or run npm run data) to include {unknown > 1 ? 'them' : 'it'}.</span>}
     </div>
   )
 }

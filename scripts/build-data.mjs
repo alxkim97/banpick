@@ -3,7 +3,7 @@
 //   src/data/stats-snapshot.json Today's Tencent rank statistics, used when live stats can't be reached
 // Run with: npm run data   (re-run when a new champion is released)
 import { writeFileSync } from 'node:fs'
-import { TRAITS } from '../src/data/traits.js'
+import { TRAITS, guessTraitCode } from '../src/data/traits.js'
 
 const HERO_LIST = 'https://game.gtimg.cn/images/lgamem/act/lrlib/js/heroList/hero_list.js'
 const STATS = 'https://mlol.qt.qq.com/go/lgame_battle_info/hero_rank_list_v2'
@@ -25,13 +25,14 @@ const dd = (await (await get(`${DD}/cdn/${version}/data/en_US/champion.json`)).j
 const ddByLower = Object.fromEntries(Object.keys(dd).map((k) => [k.toLowerCase(), k]))
 
 const champions = []
+const missing = []
 for (const h of Object.values(heroes)) {
   const poster = /Posters\/([^_/]+)_/.exec(h.poster)?.[1]
   const key = ddByLower[poster?.toLowerCase()] || poster
   const d = dd[key]
   const extra = EXTRA[key]
   if (!d && !extra) { console.warn('No English data for', h.heroId, poster); continue }
-  if (!TRAITS[key]) console.warn('No traits yet for', key, '— add it to src/data/traits.js')
+  if (!TRAITS[key]) missing.push(`  ${key}: '${guessTraitCode(d ? d.tags : extra.tags)}', // guessed from class, please check`)
   champions.push({
     id: key.toLowerCase(),
     key,
@@ -45,6 +46,10 @@ for (const h of Object.values(heroes)) {
   })
 }
 champions.sort((a, b) => a.name.localeCompare(b.name))
+if (missing.length) {
+  console.warn(`\n${missing.length} new champion(s) without draft traits. The app uses these guesses until you add them to src/data/traits.js:`)
+  console.warn(missing.join('\n') + '\n')
+}
 writeFileSync(new URL('../src/data/champions.json', import.meta.url), JSON.stringify({ ddragon: version, champions }, null, 1))
 console.log(`champions.json: ${champions.length} champions (Data Dragon ${version})`)
 

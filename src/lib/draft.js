@@ -28,13 +28,38 @@ export const MODES = {
       R('picks', 3), B('picks', 3), B('picks', 4), R('picks', 4),
     ],
   },
+  // Wild Rift normal (PvP): blind pick, no bans. The enemy team shows on the loading screen.
+  normal: {
+    label: 'Normal',
+    noBans: true,
+    blind: true,
+    order: [
+      B('picks', 0), B('picks', 1), B('picks', 2), B('picks', 3), B('picks', 4),
+      R('picks', 0), R('picks', 1), R('picks', 2), R('picks', 3), R('picks', 4),
+    ],
+  },
+}
+
+// In normal mode only your own team picks in order; the other side is filled in after.
+export function orderFor(mode, side = 'blue') {
+  const m = MODES[mode] ?? MODES.ranked
+  if (!m.blind) return m.order
+  return [...m.order.filter((s) => s.side === side), ...m.order.filter((s) => s.side !== side)]
+}
+
+// Swap two pick slots on the same team (end-of-draft champion trades).
+export function swapPicks(draft, side, i, j) {
+  const next = structuredClone(draft)
+  const p = next[side].picks
+  ;[p[i], p[j]] = [p[j], p[i]]
+  return next
 }
 
 export const slotValue = (draft, s) => draft[s.side][s.kind][s.i]
 export const sameSlot = (a, b) => !!a && !!b && a.side === b.side && a.kind === b.kind && a.i === b.i
 
-export function nextStep(draft, mode) {
-  const order = MODES[mode]?.order ?? MODES.ranked.order
+export function nextStep(draft, mode, side) {
+  const order = orderFor(mode, side)
   const idx = order.findIndex((s) => !slotValue(draft, s))
   return idx < 0 ? null : { ...order[idx], step: idx + 1, of: order.length }
 }

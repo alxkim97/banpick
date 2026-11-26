@@ -157,6 +157,16 @@ const FLAG_NAMES = {
   K: 'poke', B: 'burst', S: 'sustained', L: 'scaling', G: 'early',
 }
 
+// Rough traits from Data Dragon classes, for champions nobody has rated yet.
+export function guessTraitCode(classes = []) {
+  const has = (c) => classes.includes(c)
+  const dmg = has('Marksman') ? 'AD' : has('Mage') || has('Support') ? 'AP' : 'AD'
+  const flags = [has('Tank') && 'TFEC', has('Fighter') && 'FS', has('Assassin') && 'B', has('Mage') && 'KC', has('Marksman') && 'SL', has('Support') && 'PC']
+    .filter(Boolean).join('')
+  const dive = has('Assassin') ? 85 : has('Fighter') || has('Tank') ? 65 : has('Mage') ? 35 : 20
+  return `${dmg} ${[...new Set(flags)].join('') || 'S'} ${dive} 70`
+}
+
 export function parseTraits(code) {
   const [dmg = 'AD', flags = '', dive = '50', blind = '70'] = (code || '').split(' ')
   const t = { ad: dmg === 'AD' || dmg === 'MIX', ap: dmg === 'AP' || dmg === 'MIX', dmg, dive: +dive, blind: +blind }

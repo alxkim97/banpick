@@ -9,7 +9,12 @@ Wild Rift ranked draft assistant: a broadcast-style ban/pick board with ban and 
   If live stats can't be reached, the app uses the last saved copy, then the snapshot bundled at build time.
 - **Champion roster**: Tencent hero list + Riot Data Dragon (English names, icons, loading-screen art). Norra is Wild Rift-only, so her art comes from Tencent.
 - **Draft traits** (`src/data/traits.js`): Banpick's own hand-written ratings per champion: damage type, frontline, engage, crowd control, peel, poke, dive threat and blind-pick safety. Edit freely.
-- **Engine** (`src/lib/engine.js`): pick score = meta strength + your comfort + fit with your team + fit against theirs + blind-pick safety (weights adjustable in My pool). Ban score = strength + popularity + threat to this draft (open enemy lanes, your comp's weak spots, never your own mains).
+- **Matchups** (`src/data/matchups.js`): Banpick's own hand-written lane counters and duo synergies (Tencent has no matchup data). Edit freely.
+- **Engine** (`src/lib/engine.js`): pick score = meta strength + your comfort + fit with your team (gaps, duo synergy, your comp plan, power curve) + fit against theirs (lane counters, dive/poke/frontline answers) + blind-pick safety (weights adjustable in My pool). Ban score = strength + popularity + threat to this draft (open enemy lanes, your comp's weak spots, counters to your locked picks, combos with theirs, never your own mains).
+- **Modes**: Ranked, Tournament, and Normal (blind pick, no bans: an "OP this patch" panel with the strongest champions per lane, meta-heavy pick suggestions).
+- **Draft board**: undo / redo (Ctrl+Z / Ctrl+Y), drag a pick onto a teammate to swap, optional 30-second pick timer (click to pause), comp plan and power curve per team.
+- **New champions**: a champion without traits gets a guess from its class and the app shows a notice; `npm run data` prints the guessed trait lines to paste into `traits.js`.
+- **Windows auto-update**: the installed app checks GitHub Releases on start and every 6 hours. Only works if the releases are in a public repo.
 - Everything you set (pool, weights, current draft) is saved in the browser / app storage. Export a backup file from My pool to move it.
 
 ## Commands
@@ -22,6 +27,7 @@ Wild Rift ranked draft assistant: a broadcast-style ban/pick board with ban and 
 | `npm run electron:build` | Windows installer in `release/` |
 | `npm run data` | Refresh the champion roster and the bundled stats snapshot (run after a new champion releases, then add traits for it) |
 | `npm test` | Engine tests |
+| `npm run release` | Tests, installer, then a GitHub Release that installed apps update from (needs `gh` logged in; bump `version` in package.json first) |
 
 Add `#demo` to the URL for a half-finished sample draft.
 

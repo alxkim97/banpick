@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, shell, Menu } = require('electron')
+const { app, BrowserWindow, ipcMain, shell, Menu, dialog } = require('electron')
 const path = require('path')
 
 app.setAppUserModelId(app.isPackaged ? 'com.alex.banpick' : 'com.alex.banpick.dev')
@@ -48,5 +48,31 @@ function createWindow() {
   mainWindow.on('closed', () => { mainWindow = null })
 }
 
-app.whenReady().then(createWindow)
+// ---- auto-update (GitHub Releases, see scripts/publish-release.mjs) ----
+// Checks quietly on start and every 6 hours, downloads in the background,
+// then offers a restart. Otherwise it installs the next time Banpick closes.
+function setupUpdates() {
+  if (isDev || !app.isPackaged) return
+  let autoUpdater
+  try { ({ autoUpdater } = require('electron-updater')) } catch { return }
+  autoUpdater.autoDownload = true
+  autoUpdater.autoInstallOnAppQuit = true
+  autoUpdater.on('error', (e) => console.warn('Update check failed:', e?.message || e))
+  autoUpdater.on('update-downloaded', (info) => {
+    dialog.showMessageBox(mainWindow || undefined, {
+      type: 'info',
+      title: 'Banpick update ready',
+      message: `Banpick ${info.version} has been downloaded.`,
+      detail: 'Restart now to install it, or it installs the next time you close Banpick.',
+      buttons: ['Restart now', 'Later'],
+      defaultId: 0,
+      cancelId: 1,
+    }).then(({ response }) => { if (response === 0) autoUpdater.quitAndInstall() })
+  })
+  const check = () => autoUpdater.checkForUpdates().catch(() => {})
+  check()
+  setInterval(check, 6 * 60 * 60 * 1000)
+}
+
+app.whenReady().then(() => { createWindow(); setupUpdates() })
 app.on('window-all-closed', () => app.quit())

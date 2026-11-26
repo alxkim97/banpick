@@ -1,6 +1,6 @@
 {
   "name": "banpick",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Banpick — Wild Rift ranked draft assistant (web + Windows app)",
   "author": "Alex Kim",
@@ -15,11 +15,13 @@
     "start": "node scripts/run-electron.js .",
     "electron": "node scripts/run-electron.js .",
     "electron:dev": "node scripts/run-electron.js . --dev",
-    "electron:build": "vite build && electron-builder --win --x64 --publish never"
+    "electron:build": "vite build && electron-builder --win --x64 --publish never",
+    "release": "npm test && npm run electron:build && node scripts/publish-release.mjs"
   },
   "dependencies": {
-    "@fontsource/barlow-condensed": "^5.2.6",
     "@fontsource-variable/inter": "^5.3.0",
+    "@fontsource/barlow-condensed": "^5.2.6",
+    "electron-updater": "^6.8.11",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
   },
@@ -58,6 +60,11 @@
       "createStartMenuShortcut": true,
       "shortcutName": "Banpick",
       "artifactName": "Banpick-Setup-${version}.${ext}"
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "alxkim97",
+      "repo": "banpick"
     }
   }
 }

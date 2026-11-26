@@ -1,19 +1,22 @@
 // The draft screen: broadcast-style board, suggestions, team comparison.
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { CHAMP, LANES, RANKS, rankLabel } from '../lib/data.js'
-import { MODES, emptyDraft, filledCount, nextStep, sameSlot, setSlot, slotLabel, slotValue } from '../lib/draft.js'
-import { assignLanes, compWarnings, recommendBans, recommendPicks, teamProfile } from '../lib/engine.js'
+import { MODES, emptyDraft, filledCount, nextStep, sameSlot, setSlot, slotLabel, slotValue, swapPicks } from '../lib/draft.js'
+import { PHASES, assignLanes, compWarnings, opPicks, powerCurve, recommendBans, recommendPicks, teamIdentity, teamProfile } from '../lib/engine.js'
 import { ChampIcon, LaneIcon, Score, TierBadge } from './bits.jsx'
 import Picker from './Picker.jsx'
 
 const SIDE_NAME = { blue: 'Blue side', red: 'Red side' }
 
 export default function DraftView({ settings, setSettings, draft, setDraft, stats, pool, weights }) {
-  const { side, role, rank, mode } = settings
+  const { side, role, rank, mode, timer = false } = settings
+  const M = MODES[mode] ?? MODES.ranked
   const [history, setHistory] = useState([])
+  const [future, setFuture] = useState([]) // redo stack
   const [picking, setPicking] = useState(null) // slot being edited in the picker
   const [pickRole, setPickRole] = useState(null) // pick-suggestion lane override
-  const step = nextStep(draft, mode)
+  const [dragFrom, setDragFrom] = useState(null) // { side, i } of a pick card being dragged
+  const step = nextStep(draft, mode, side)
   const enemy = side === 'blue' ? 'red' : 'blue'
 
   const lanes = useMemo(() => ({
@@ -30,22 +33,45 @@ export default function DraftView({ settings, setSettings, draft, setDraft, stat
     return m
   }, [draft])
 
-  const commit = (slot, id) => {
+  const change = (next) => {
     setHistory((h) => [...h.slice(-40), draft])
-    setDraft(setSlot(draft, slot, id))
+    setFuture([])
+    setDraft(next)
   }
+  const commit = (slot, id) => change(setSlot(draft, slot, id))
   const undo = () => {
     if (!history.length) return
+    setFuture((f) => [draft, ...f])
     setDraft(history[history.length - 1])
     setHistory((h) => h.slice(0, -1))
   }
-  const reset = () => { setHistory((h) => [...h, draft]); setDraft(emptyDraft()) }
+  const redo = () => {
+    if (!future.length) return
+    setHistory((h) => [...h, draft])
+    setDraft(future[0])
+    setFuture((f) => f.slice(1))
+  }
+  const reset = () => change(emptyDraft())
+  const swapCards = (s, i, j) => { if (i !== j) change(swapPicks(draft, s, i, j)) }
+
+  // Ctrl+Z undo, Ctrl+Y / Ctrl+Shift+Z redo (not while typing in a field or with the picker open).
+  useEffect(() => {
+    const onKey = (e) => {
+      if (picking || !(e.ctrlKey || e.metaKey) || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return
+      const k = e.key.toLowerCase()
+      if (k === 'z' && !e.shiftKey) { e.preventDefault(); undo() }
+      else if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); redo() }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  })
   const swap = () => setSettings((s) => ({ ...s, side: s.side === 'blue' ? 'red' : 'blue' }))
 
   const suggestRole = pickRole ?? role
-  const ctx = { draft, side, role: suggestRole, rank, stats, pool, weights }
-  const bans = useMemo(() => recommendBans({ ...ctx, role }), [draft, side, role, rank, stats, pool, weights])
-  const picks = useMemo(() => recommendPicks(ctx), [draft, side, suggestRole, rank, stats, pool, weights])
+  const ctx = { draft, side, role: suggestRole, rank, stats, pool, weights, normal: !!M.blind }
+  const bans = useMemo(() => (M.noBans ? [] : recommendBans({ ...ctx, role })), [draft, side, role, rank, stats, pool, weights, mode])
+  const picks = useMemo(() => recommendPicks(ctx), [draft, side, suggestRole, rank, stats, pool, weights, mode])
+  const op = useMemo(() => (M.blind ? opPicks({ rank, stats, draft, pool }) : []), [draft, rank, stats, pool, mode])
 
   // Where a suggestion lands: the current step if it's ours and the right kind, else our first empty slot.
   const target = (kind) => {
@@ -58,6 +84,11 @@ export default function DraftView({ settings, setSettings, draft, setDraft, stat
 
   const mine = teamProfile(draft[side].picks)
   const theirs = teamProfile(draft[enemy].picks)
+  const myPlan = teamIdentity(mine)
+  const theirPlan = teamIdentity(theirs)
+  const curve = powerCurve(mine, theirs)
+  const stepKey = step ? `${step.side}${step.kind}${step.i}` : 'done'
+  const dnd = { dragFrom, setDragFrom, onSwap: swapCards }
 
   return (
     <div className="draft">
@@ -87,48 +118,79 @@ export default function DraftView({ settings, setSettings, draft, setDraft, stat
           </div>
         </div>
         <div className="ctl">
-          <span>Draft order</span>
+          <span>Mode</span>
           <div className="seg">
             {Object.entries(MODES).map(([k, m]) => (
-              <button key={k} className={`seg-btn ${mode === k ? 'on' : ''}`} onClick={() => setSettings((x) => ({ ...x, mode: k }))}>{m.label}</button>
+              <button key={k} className={`seg-btn ${mode === k ? 'on' : ''}`} onClick={() => setSettings((x) => ({ ...x, mode: k }))}
+                title={m.blind ? 'Blind pick, no bans: suggests what is strong this patch' : undefined}>{m.label}</button>
             ))}
+          </div>
+        </div>
+        <div className="ctl">
+          <span>Pick timer</span>
+          <div className="seg">
+            <button className={`seg-btn ${timer ? 'on' : ''}`} onClick={() => setSettings((x) => ({ ...x, timer: !x.timer }))}>{timer ? 'On' : 'Off'}</button>
           </div>
         </div>
       </section>
 
       <section className="board" aria-label="Draft board">
-        <TeamColumn side="blue" draft={draft} step={step} mySide={side} myRole={role} lanes={lanes.blue} onSlot={setPicking} />
+        <TeamColumn side="blue" draft={draft} step={step} mySide={side} myRole={role} lanes={lanes.blue} onSlot={setPicking} noBans={M.noBans} dnd={dnd} />
         <div className="board-center">
           <div className="center-crest">BANPICK</div>
           <div className={`phase phase-${step?.side ?? 'done'}`}>
             {step ? <>
-              <span className="phase-kind">{step.kind === 'bans' ? 'Ban phase' : 'Pick phase'}</span>
+              <span className="phase-kind">{step.kind === 'bans' ? 'Ban phase' : M.blind ? (step.side === side ? 'Blind pick' : 'Loading screen') : 'Pick phase'}</span>
               <span className="phase-label">{slotLabel(step)}</span>
               <span className="phase-step">{step.step} / {step.of}</span>
+              {timer && <Countdown key={stepKey} seconds={30} />}
             </> : <>
               <span className="phase-kind">Draft</span>
               <span className="phase-label">Complete</span>
             </>}
           </div>
-          <div className="center-meta">{rankLabel(rank)} · {MODES[mode].label}</div>
+          <div className="center-meta">{rankLabel(rank)} · {M.label}</div>
           <div className="center-actions">
             <button className="btn small" onClick={() => step && setPicking(step)} disabled={!step}>Choose</button>
-            <button className="btn small ghost" onClick={undo} disabled={!history.length}>Undo</button>
-            <button className="btn small ghost" onClick={swap} title="Switch which side you are on">Swap</button>
+            <button className="btn small ghost" onClick={undo} disabled={!history.length} title="Undo (Ctrl+Z)">Undo</button>
+            <button className="btn small ghost" onClick={redo} disabled={!future.length} title="Redo (Ctrl+Y)">Redo</button>
+            <button className="btn small ghost" onClick={swap} title="Switch which side you are on">Swap side</button>
             <button className="btn small ghost" onClick={reset} disabled={!filledCount(draft)}>Reset</button>
           </div>
         </div>
-        <TeamColumn side="red" draft={draft} step={step} mySide={side} myRole={role} lanes={lanes.red} onSlot={setPicking} />
+        <TeamColumn side="red" draft={draft} step={step} mySide={side} myRole={role} lanes={lanes.red} onSlot={setPicking} noBans={M.noBans} dnd={dnd} />
       </section>
 
       <section className="insights">
-        <Panel title="Ban suggestions" sub={`${rankLabel(rank)} · for ${SIDE_NAME[side].toLowerCase()}`}>
-          {bans.map((b, i) => (
-            <SuggestionRow key={b.id} rank={i + 1} item={b} kind="ban" label={i === 0 ? 'Top ban' : null}
-              actionLabel="Ban" disabled={!banTarget} onAct={() => banTarget && commit(banTarget, b.id)} />
-          ))}
-          {!bans.length && <p className="empty-note">No statistics for this rank yet.</p>}
-        </Panel>
+        {M.noBans ? (
+          <Panel title="OP this patch" sub={`Strongest in each lane · ${rankLabel(rank)}`}>
+            {op.map(({ lane, list }) => (
+              <div className="op-lane" key={lane}>
+                <span className={`op-lane-name ${lane === role ? 'me' : ''}`}><LaneIcon lane={lane} size={15} />{lane}</span>
+                <div className="op-list">
+                  {list.map((x) => (
+                    <button key={x.id} className="op-champ" disabled={!pickTarget} onClick={() => pickTarget && commit(pickTarget, x.id)}
+                      title={`${CHAMP[x.id].name}: ${x.row.wr.toFixed(1)}% win rate, ${x.row.pr.toFixed(1)}% pick rate. Click to pick.`}>
+                      <ChampIcon id={x.id} size={34} />
+                      <span className="op-text">
+                        <span className="op-name">{CHAMP[x.id].name}{x.mine && <span className="op-mine" title="In your pool">★</span>}</span>
+                        <span className="op-stats"><TierBadge tier={x.row.tier} /> {x.row.wr.toFixed(1)}%</span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </Panel>
+        ) : (
+          <Panel title="Ban suggestions" sub={`${rankLabel(rank)} · for ${SIDE_NAME[side].toLowerCase()}`}>
+            {bans.map((b, i) => (
+              <SuggestionRow key={b.id} rank={i + 1} item={b} kind="ban" label={i === 0 ? 'Top ban' : null}
+                actionLabel="Ban" disabled={!banTarget} onAct={() => banTarget && commit(banTarget, b.id)} />
+            ))}
+            {!bans.length && <p className="empty-note">No statistics for this rank yet.</p>}
+          </Panel>
+        )}
 
         <Panel
           title="Pick suggestions"
@@ -152,6 +214,13 @@ export default function DraftView({ settings, setSettings, draft, setDraft, stat
 
         <Panel title="Team comparison" sub="Your team vs. theirs">
           <CompareBars blue={side === 'blue' ? mine : theirs} red={side === 'blue' ? theirs : mine} mySide={side} />
+          {(myPlan || theirPlan) && (
+            <div className="plans">
+              <PlanCard who="Your plan" plan={myPlan} side={side} />
+              <PlanCard who="Their plan" plan={theirPlan} side={enemy} />
+            </div>
+          )}
+          {curve && <CurveChart curve={curve} side={side} />}
           <Warnings title="Your team" list={compWarnings(mine, theirs)} empty={mine.n ? 'No red flags so far.' : 'Pick champions to see composition notes.'} />
           {theirs.n >= 2 && <Warnings title="Their team" list={compWarnings(theirs, mine).filter((w) => w.level === 'risk')} empty="No obvious weaknesses yet." enemy />}
         </Panel>
@@ -175,7 +244,7 @@ export default function DraftView({ settings, setSettings, draft, setDraft, stat
   )
 }
 
-function TeamColumn({ side, draft, step, mySide, myRole, lanes, onSlot }) {
+function TeamColumn({ side, draft, step, mySide, myRole, lanes, onSlot, noBans, dnd }) {
   const isMe = side === mySide
   const team = draft[side]
   return (
@@ -191,11 +260,11 @@ function TeamColumn({ side, draft, step, mySide, myRole, lanes, onSlot }) {
           const active = sameSlot(step, slot)
           return (
             <PickCard key={i} id={id} side={side} index={i} lane={lane} active={active}
-              me={isMe && lane === myRole} onClick={() => onSlot(slot)} />
+              me={isMe && lane === myRole} onClick={() => onSlot(slot)} dnd={dnd} />
           )
         })}
       </div>
-      <div className="ban-row">
+      {!noBans && <div className="ban-row">
         {team.bans.map((id, i) => {
           const slot = { side, kind: 'bans', i }
           return (
@@ -205,17 +274,28 @@ function TeamColumn({ side, draft, step, mySide, myRole, lanes, onSlot }) {
             </button>
           )
         })}
-      </div>
+      </div>}
     </div>
   )
 }
 
-function PickCard({ id, side, index, lane, active, me, onClick }) {
+// Drag a pick card onto another card of the same team to swap them (end-of-draft trades).
+function PickCard({ id, side, index, lane, active, me, onClick, dnd }) {
   const c = id ? CHAMP[id] : null
   const [broken, setBroken] = useState(false)
+  const [over, setOver] = useState(false)
   const tag = `${side === 'blue' ? 'B' : 'R'}${index + 1}`
+  const canDrop = dnd.dragFrom && dnd.dragFrom.side === side && dnd.dragFrom.i !== index
   return (
-    <button className={`pick-card ${c ? 'filled' : ''} ${active ? 'active' : ''}`} onClick={onClick} aria-label={c ? `${tag}: ${c.name}` : `${tag}: empty`}>
+    <button className={`pick-card ${c ? 'filled' : ''} ${active ? 'active' : ''} ${over && canDrop ? 'drop' : ''}`} onClick={onClick}
+      aria-label={c ? `${tag}: ${c.name}` : `${tag}: empty`}
+      title={c ? 'Click to change, drag onto a teammate to swap' : undefined}
+      draggable={!!c}
+      onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; dnd.setDragFrom({ side, i: index }) }}
+      onDragEnd={() => { dnd.setDragFrom(null); setOver(false) }}
+      onDragOver={(e) => { if (canDrop) { e.preventDefault(); setOver(true) } }}
+      onDragLeave={() => setOver(false)}
+      onDrop={(e) => { e.preventDefault(); setOver(false); if (canDrop) dnd.onSwap(side, dnd.dragFrom.i, index); dnd.setDragFrom(null) }}>
       {c && !broken && <img className="pick-art" src={c.art} alt="" draggable="false" onError={() => setBroken(true)} />}
       {c && broken && <ChampIcon id={id} size={'70%'} className="pick-fallback" />}
       <span className="pick-tag">{tag}</span>
@@ -269,6 +349,7 @@ function SuggestionRow({ rank, item, kind, label, actionLabel, disabled, onAct }
         <div className="sugg-detail">
           <ul>{item.reasons.map((r) => <li key={r}>{r}</li>)}</ul>
           {item.risk && <p className="risk">⚠ {item.risk}</p>}
+          {c.traits.guessed && <p className="risk">New champion: draft traits are guessed from its class until someone rates it.</p>}
         </div>
       )}
     </div>
@@ -332,6 +413,56 @@ function Warnings({ title, list, empty, enemy }) {
       {list.length ? (
         <ul>{list.map((w) => <li key={w.text} className={`w-${w.level}`}>{w.text}</li>)}</ul>
       ) : <p className="empty-note">{empty}</p>}
+    </div>
+  )
+}
+
+function Countdown({ seconds }) {
+  const [left, setLeft] = useState(seconds)
+  const [paused, setPaused] = useState(false)
+  useEffect(() => {
+    if (paused || left <= 0) return
+    const t = setTimeout(() => setLeft((l) => l - 1), 1000)
+    return () => clearTimeout(t)
+  }, [left, paused])
+  return (
+    <button className={`countdown ${left <= 10 ? 'low' : ''} ${left <= 0 ? 'out' : ''}`} onClick={() => setPaused((p) => !p)} title={paused ? 'Paused. Click to resume.' : 'Click to pause'}>
+      <span className="countdown-num">{left <= 0 ? 'Time' : left}</span>
+      <span className="countdown-bar" style={{ width: `${(left / seconds) * 100}%` }} />
+      {paused && <span className="countdown-paused">Paused</span>}
+    </button>
+  )
+}
+
+function PlanCard({ who, plan, side }) {
+  return (
+    <div className={`plan plan-${side}`}>
+      <span className="plan-who">{who}</span>
+      {plan ? <>
+        <span className="plan-name">{plan.label}{plan.strength === 'leaning' && <em> (leaning)</em>}</span>
+        <span className="plan-how">{plan.how}</span>
+      </> : <span className="plan-how">No clear plan yet.</span>}
+    </div>
+  )
+}
+
+function CurveChart({ curve, side }) {
+  const enemy = side === 'blue' ? 'red' : 'blue'
+  return (
+    <div className="curve">
+      <h3>Power curve</h3>
+      <div className="curve-rows">
+        {PHASES.map(([k, label, when]) => (
+          <div className="curve-row" key={k}>
+            <span className="curve-label">{label}<small>{when}</small></span>
+            <div className="curve-bars">
+              <span className={`curve-bar side-${side}`} style={{ width: `${(curve.mine[k] / 2) * 100}%` }} title={`You: ${curve.mine[k].toFixed(1)}`} />
+              <span className={`curve-bar side-${enemy}`} style={{ width: `${(curve.theirs[k] / 2) * 100}%` }} title={`Them: ${curve.theirs[k].toFixed(1)}`} />
+            </div>
+          </div>
+        ))}
+      </div>
+      <p className="curve-tip">{curve.tip}</p>
     </div>
   )
 }
