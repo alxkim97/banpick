@@ -1,0 +1,63 @@
+{
+  "name": "banpick",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Banpick — Wild Rift ranked draft assistant (web + Windows app)",
+  "author": "Alex Kim",
+  "type": "module",
+  "main": "main.cjs",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "node --test test/*.test.js",
+    "data": "node scripts/build-data.mjs",
+    "start": "node scripts/run-electron.js .",
+    "electron": "node scripts/run-electron.js .",
+    "electron:dev": "node scripts/run-electron.js . --dev",
+    "electron:build": "vite build && electron-builder --win --x64 --publish never"
+  },
+  "dependencies": {
+    "@fontsource/barlow-condensed": "^5.2.6",
+    "@fontsource-variable/inter": "^5.3.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^5.1.0",
+    "electron": "^44.7.0",
+    "electron-builder": "^26.15.3",
+    "vite": "^8.1.1"
+  },
+  "build": {
+    "appId": "com.alex.banpick",
+    "productName": "Banpick",
+    "copyright": "Copyright © 2026 Alex Kim",
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "dist/**/*"
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Banpick",
+      "artifactName": "Banpick-Setup-${version}.${ext}"
+    }
+  }
+}

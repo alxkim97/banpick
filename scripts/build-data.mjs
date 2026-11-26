@@ -1,0 +1,58 @@
+// Rebuilds the bundled data the app ships with:
+//   src/data/champions.json      Wild Rift roster (Tencent hero list) + English names and art (Riot Data Dragon)
+//   src/data/stats-snapshot.json Today's Tencent rank statistics, used when live stats can't be reached
+// Run with: npm run data   (re-run when a new champion is released)
+import { writeFileSync } from 'node:fs'
+import { TRAITS } from '../src/data/traits.js'
+
+const HERO_LIST = 'https://game.gtimg.cn/images/lgamem/act/lrlib/js/heroList/hero_list.js'
+const STATS = 'https://mlol.qt.qq.com/go/lgame_battle_info/hero_rank_list_v2'
+const DD = 'https://ddragon.leagueoflegends.com'
+
+const LANE_CN = { '单人路': 'Baron', '打野': 'Jungle', '中路': 'Mid', '射手': 'Dragon', '辅助': 'Support' }
+// Wild Rift-only champions that Data Dragon doesn't have.
+const EXTRA = { Norra: { name: 'Norra', title: 'the Pathfinder', tags: ['Mage', 'Support'] } }
+
+const get = async (url) => {
+  const r = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 Banpick' } })
+  if (!r.ok) throw new Error(`${url} -> ${r.status}`)
+  return r
+}
+
+const heroes = (await (await get(HERO_LIST)).json()).heroList
+const version = (await (await get(`${DD}/api/versions.json`)).json())[0]
+const dd = (await (await get(`${DD}/cdn/${version}/data/en_US/champion.json`)).json()).data
+const ddByLower = Object.fromEntries(Object.keys(dd).map((k) => [k.toLowerCase(), k]))
+
+const champions = []
+for (const h of Object.values(heroes)) {
+  const poster = /Posters\/([^_/]+)_/.exec(h.poster)?.[1]
+  const key = ddByLower[poster?.toLowerCase()] || poster
+  const d = dd[key]
+  const extra = EXTRA[key]
+  if (!d && !extra) { console.warn('No English data for', h.heroId, poster); continue }
+  if (!TRAITS[key]) console.warn('No traits yet for', key, '— add it to src/data/traits.js')
+  champions.push({
+    id: key.toLowerCase(),
+    key,
+    heroId: h.heroId,
+    name: d ? d.name : extra.name,
+    title: d ? d.title : extra.title,
+    classes: d ? d.tags : extra.tags,
+    lanes: [...new Set(String(h.lane || '').split(';').map((l) => LANE_CN[l]).filter(Boolean))],
+    icon: d ? `${DD}/cdn/${version}/img/champion/${key}.png` : h.avatar,
+    art: d ? `${DD}/cdn/img/champion/loading/${key}_0.jpg` : h.poster,
+  })
+}
+champions.sort((a, b) => a.name.localeCompare(b.name))
+writeFileSync(new URL('../src/data/champions.json', import.meta.url), JSON.stringify({ ddragon: version, champions }, null, 1))
+console.log(`champions.json: ${champions.length} champions (Data Dragon ${version})`)
+
+// Same shape as the live answer, trimmed to the fields the app reads.
+const stats = await (await get(STATS)).json()
+const KEEP = ['hero_id', 'win_rate_percent', 'appear_rate_percent', 'forbid_rate_percent', 'strength_level', 'dtstatdate']
+for (const lanes of Object.values(stats.data))
+  for (const [lane, rows] of Object.entries(lanes))
+    lanes[lane] = rows.map((r) => Object.fromEntries(KEEP.map((k) => [k, r[k]])))
+writeFileSync(new URL('../src/data/stats-snapshot.json', import.meta.url), JSON.stringify(stats))
+console.log('stats-snapshot.json written')

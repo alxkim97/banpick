@@ -1,0 +1,232 @@
+// Banpick draft engine: team profiles, lane guesses, warnings, pick and ban suggestions.
+// Pure functions — no React, no storage — so they can be tested with node --test.
+import { CHAMP, LANES } from './data.js'
+
+export const DEFAULT_WEIGHTS = {
+  pick: { meta: 35, comfort: 25, team: 20, enemy: 15, blind: 5 },
+  ban: { strength: 40, popularity: 25, threat: 35 },
+}
+
+const clamp = (v, lo = 0, hi = 100) => Math.max(lo, Math.min(hi, v))
+const pct = (v) => `${v.toFixed(1)}%`
+
+// ---- statistics → 0-100 scores ------------------------------------------------
+export function metaScore(row) {
+  if (!row) return 0
+  // Tencent's tier leans on ban rate, so win rate carries the most weight here.
+  const tier = ((5 - row.tier) / 5) * 100 // S+ = 100
+  const win = clamp(((row.wr - 46) / 8) * 100) // 46% → 0, 54% → 100
+  const ban = clamp((row.br / 30) * 100)
+  return Math.round(0.3 * tier + 0.55 * win + 0.15 * ban)
+}
+
+// ---- team composition ----------------------------------------------------------
+export function teamProfile(ids) {
+  const champs = ids.filter(Boolean).map((id) => CHAMP[id]).filter(Boolean)
+  const p = { n: champs.length, ad: 0, ap: 0, frontline: 0, engage: 0, cc: 0, peel: 0, poke: 0, dive: 0, scaling: 0, early: 0, burst: 0, sustained: 0 }
+  for (const c of champs) {
+    const t = c.traits
+    if (t.dmg === 'MIX') { p.ad += 0.5; p.ap += 0.5 } else if (t.ap) p.ap += 1; else p.ad += 1
+    for (const k of ['frontline', 'engage', 'cc', 'peel', 'poke', 'scaling', 'early', 'burst', 'sustained']) if (t[k]) p[k] += 1
+    if (t.dive >= 75) p.dive += 1
+  }
+  return p
+}
+
+// Which lane each picked champion is most likely playing, from pick rates at this rank.
+export function assignLanes(ids, stats, rank) {
+  const champs = ids.filter(Boolean)
+  const weight = (id, lane) => {
+    const row = stats?.get(rank, lane, id) ?? stats?.get('0', lane, id)
+    const listed = CHAMP[id]?.lanes.includes(lane) ? 0.5 : 0
+    return Math.log((row?.pr ?? 0) + listed + 0.01)
+  }
+  let best = { score: -Infinity, lanes: [] }
+  const used = new Set()
+  const walk = (i, acc, score) => {
+    if (i === champs.length) { if (score > best.score) best = { score, lanes: [...acc] }; return }
+    for (const lane of LANES) {
+      if (used.has(lane)) continue
+      used.add(lane); acc.push(lane)
+      walk(i + 1, acc, score + weight(champs[i], lane))
+      used.delete(lane); acc.pop()
+    }
+  }
+  if (champs.length <= 5) walk(0, [], 0)
+  return Object.fromEntries(champs.map((id, i) => [id, best.lanes[i]]))
+}
+
+export function compWarnings(mine, theirs) {
+  const w = []
+  if (mine.n >= 3 && mine.frontline === 0) w.push({ level: 'risk', text: 'No frontline. Hard to hold Dragon and Baron fights.' })
+  else if (mine.n >= 2 && mine.frontline === 0) w.push({ level: 'note', text: 'No frontline yet.' })
+  if (mine.n >= 2 && mine.ap === 0) w.push({ level: mine.n >= 3 ? 'risk' : 'note', text: 'All physical damage. Enemies can stack armor.' })
+  if (mine.n >= 2 && mine.ad === 0) w.push({ level: mine.n >= 3 ? 'risk' : 'note', text: 'All magic damage. Enemies can stack magic resist.' })
+  if (mine.n >= 2 && mine.engage === 0) w.push({ level: 'note', text: 'No reliable engage to start fights.' })
+  if (mine.n >= 3 && mine.cc <= 1) w.push({ level: 'note', text: 'Little crowd control to lock targets down.' })
+  if (theirs.n >= 2 && theirs.dive >= 2) {
+    w.push(mine.peel > 0
+      ? { level: 'note', text: 'They have heavy dive. Keep peel near your carries.' }
+      : { level: 'risk', text: 'They have heavy dive and you have no peel.' })
+  }
+  if (theirs.n >= 2 && theirs.cc >= 3) w.push({ level: 'note', text: 'Lots of enemy crowd control. Careful with immobile carries.' })
+  return w
+}
+
+// ---- pick suggestions ----------------------------------------------------------
+function allyFit(c, mine, theirs) {
+  const t = c.traits
+  const reasons = []
+  let s = 50
+  if (mine.n === 0) {
+    s += (t.blind - 70) * 0.3
+    if (t.frontline) { s += 4; reasons.push('Flexible frontline for any draft') }
+    if (t.engage) { s += 3; reasons.push('Brings engage') }
+    if (t.cc) s += 3
+    return { score: clamp(Math.round(s)), reasons }
+  }
+  if (mine.ad >= 2 && mine.ap === 0 && t.ap) { s += 20; reasons.push('Adds the magic damage your team lacks') }
+  else if (mine.ap >= 2 && mine.ad === 0 && t.ad) { s += 20; reasons.push('Adds the physical damage your team lacks') }
+  else if ((mine.ad >= 3 && t.ad && !t.ap) || (mine.ap >= 3 && t.ap && !t.ad)) { s -= 15; reasons.push('Stacks more of the same damage type') }
+  else if (t.ap && mine.ap < 1) { s += 6; reasons.push('Balances your damage') }
+  if (mine.frontline === 0 && t.frontline) { s += 14 + mine.n * 2; reasons.push('Gives your team a frontline') }
+  else if (mine.frontline === 1 && t.frontline) s += 5
+  if (mine.engage === 0 && t.engage) { s += 12; reasons.push('Gives your team engage') }
+  if (mine.cc <= 1 && t.cc) { s += 8; reasons.push('Adds crowd control') }
+  if (mine.peel === 0 && t.peel && mine.scaling >= 1) { s += 8; reasons.push('Protects your scaling carries') }
+  return { score: clamp(Math.round(s)), reasons: reasons.filter((r) => !r.startsWith('Stacks')), warn: reasons.find((r) => r.startsWith('Stacks')) }
+}
+
+function enemyFit(c, theirs) {
+  const t = c.traits
+  const reasons = []
+  const risks = []
+  let s = 50
+  if (theirs.n === 0) return { score: 50, reasons, risks }
+  if (theirs.dive >= 2) {
+    if (t.peel || (t.cc && t.frontline)) { s += 14; reasons.push('Answers their dive') }
+    else if (t.dive >= 75 && !t.frontline && t.blind < 70) { s -= 10; risks.push('Fragile into their dive') }
+  }
+  if (theirs.frontline >= 2) {
+    if (t.sustained || t.scaling) { s += 10; reasons.push('Shreds their frontline') }
+    else if (t.burst) { s -= 8; risks.push('Burst struggles into their tanks') }
+  }
+  if (theirs.poke >= 2 && t.engage) { s += 10; reasons.push('Engage punishes their poke') }
+  if (theirs.n >= 2 && theirs.engage === 0 && t.poke) { s += 10; reasons.push('Free poke into a no-engage draft') }
+  if (theirs.n >= 2 && theirs.frontline === 0 && t.dive >= 75) { s += 12; reasons.push('Dives a backline with no frontline') }
+  if (theirs.cc >= 3 && t.dive >= 80 && !t.frontline) { s -= 10; risks.push('Lots of enemy crowd control to dive into') }
+  return { score: clamp(Math.round(s)), reasons, risks }
+}
+
+const COMFORT = { 1: 20, 2: 35, 3: 50, 4: 65, 5: 80 }
+function comfortScore(entry) {
+  if (!entry) return 30
+  if (entry.tag === 'avoid') return 5
+  return clamp(COMFORT[entry.comfort] + (entry.tag === 'main' ? 15 : 0))
+}
+
+export function takenIds(draft) {
+  return new Set([...draft.blue.bans, ...draft.blue.picks, ...draft.red.bans, ...draft.red.picks].filter(Boolean))
+}
+
+export function recommendPicks({ draft, side, role, rank, stats, pool = [], weights = DEFAULT_WEIGHTS, limit = 6 }) {
+  if (!stats) return []
+  const enemySide = side === 'blue' ? 'red' : 'blue'
+  const mine = teamProfile(draft[side].picks)
+  const theirs = teamProfile(draft[enemySide].picks)
+  const enemyLanes = assignLanes(draft[enemySide].picks, stats, rank)
+  const laneOpponent = Object.entries(enemyLanes).find(([, l]) => l === role)?.[0]
+  const taken = takenIds(draft)
+  const poolFor = new Map(pool.filter((p) => p.lane === role).map((p) => [p.id, p]))
+  // No pool for this lane yet: comfort says nothing, so leave it out of the score.
+  const w = poolFor.size ? weights.pick : { ...weights.pick, comfort: 0 }
+  const total = w.meta + w.comfort + w.team + w.enemy + w.blind || 1
+
+  const cands = []
+  for (const row of stats.slice(rank, role)) {
+    const c = CHAMP[row.id]
+    if (!c || taken.has(c.id)) continue
+    const entry = poolFor.get(c.id)
+    const meta = metaScore(row)
+    if (entry?.tag === 'avoid' && meta < 80) continue
+    if (row.pr < 0.3 && !entry) continue // barely played in this lane — noise
+    const ally = allyFit(c, mine, theirs)
+    const enemy = enemyFit(c, theirs)
+    const comfort = comfortScore(entry)
+    const blind = laneOpponent ? 70 : c.traits.blind
+    const score = Math.round((w.meta * meta + w.comfort * comfort + w.team * ally.score + w.enemy * enemy.score + w.blind * blind) / total)
+    cands.push({ c, row, entry, meta, comfort, ally, enemy, blind, score })
+  }
+  cands.sort((a, b) => b.score - a.score)
+  if (!cands.length) return []
+
+  const chosen = []
+  const take = (cand, label) => { if (cand && !chosen.some((x) => x.cand === cand)) chosen.push({ cand, label }) }
+  take(cands[0], 'Best pick')
+  const rest = () => cands.filter((x) => !chosen.some((y) => y.cand === x))
+  if (laneOpponent) take([...rest()].sort((a, b) => b.enemy.score + b.meta * 0.5 - (a.enemy.score + a.meta * 0.5))[0], 'Best into their team')
+  else take([...rest()].sort((a, b) => b.c.traits.blind * 0.5 + b.meta * 0.5 - (a.c.traits.blind * 0.5 + a.meta * 0.5))[0], 'Safest blind')
+  take(rest().filter((x) => x.entry && x.entry.tag !== 'avoid').sort((a, b) => b.comfort - a.comfort || b.score - a.score)[0], 'Your comfort')
+  for (const x of rest()) { if (chosen.length >= limit) break; take(x, x.entry ? 'From your pool' : 'Meta option') }
+
+  return chosen.map(({ cand: x, label }) => {
+    const reasons = []
+    if (x.entry?.tag === 'main') reasons.push(`Your main (${x.entry.comfort}/5)`)
+    else if (x.entry && x.entry.tag !== 'avoid') reasons.push(`In your pool (${x.entry.comfort}/5)`)
+    if (x.row.tier <= 1) reasons.push(`${x.row.tier === 0 ? 'S+' : 'S'} tier, ${pct(x.row.wr)} win rate`)
+    else if (x.row.wr >= 51) reasons.push(`Strong ${pct(x.row.wr)} win rate`)
+    if (label === 'Safest blind' && x.c.traits.blind >= 80) reasons.push('Safe to pick before their laner shows')
+    reasons.push(...x.ally.reasons, ...x.enemy.reasons)
+    const risk = x.entry?.tag === 'avoid'
+      ? 'On your Avoid list. Shown only because it is very strong this patch.'
+      : x.enemy.risks[0] || x.ally.warn || (x.c.traits.blind < 62 && !laneOpponent ? 'Easy to counter-pick. Better picked late.' : null)
+    return {
+      id: x.c.id, label, score: x.score, row: x.row,
+      parts: { meta: x.meta, comfort: x.comfort, team: x.ally.score, enemy: x.enemy.score, blind: x.blind },
+      reasons: [...new Set(reasons)].slice(0, 4), risk,
+    }
+  })
+}
+
+// ---- ban suggestions -----------------------------------------------------------
+export function recommendBans({ draft, side, role, rank, stats, pool = [], weights = DEFAULT_WEIGHTS, limit = 6 }) {
+  if (!stats) return []
+  const enemySide = side === 'blue' ? 'red' : 'blue'
+  const mine = teamProfile(draft[side].picks)
+  const theirs = teamProfile(draft[enemySide].picks)
+  const enemyLanes = new Set(Object.values(assignLanes(draft[enemySide].picks, stats, rank)))
+  const taken = takenIds(draft)
+  const w = weights.ban
+  const total = w.strength + w.popularity + w.threat || 1
+  const myPool = new Set(pool.filter((p) => p.lane === role && p.tag !== 'avoid' && (p.tag === 'main' || p.comfort >= 4)).map((p) => p.id))
+
+  const out = []
+  const ids = new Set(stats.rows.filter((r) => r.rank === rank).map((r) => r.id))
+  for (const id of ids) {
+    const c = CHAMP[id]
+    if (!c || taken.has(id)) continue
+    const lanes = stats.lanesOf(rank, id).filter((r) => r.pr >= 1)
+    if (!lanes.length) continue
+    const main = lanes[0]
+    const strength = Math.max(...lanes.map(metaScore))
+    const popularity = clamp(((main.pr + main.br) / 40) * 100)
+    const reasons = []
+    let threat = 50
+    const openLanes = lanes.filter((r) => !enemyLanes.has(r.lane))
+    if (theirs.n > 0 && !openLanes.length) { threat -= 35; reasons.push(`Enemy has already filled ${main.lane}`) }
+    else if (lanes.some((r) => r.lane === role && !enemyLanes.has(role))) { threat += 10; reasons.push(`Would be your ${role} opponent`) }
+    const t = c.traits
+    if (mine.n >= 2 && mine.peel === 0 && mine.frontline === 0 && t.dive >= 78) { threat += 16; reasons.push('Dives your unprotected backline') }
+    if (mine.n >= 2 && (mine.ap === 0 || mine.ad === 0) && t.tank) { threat += 8; reasons.push('Tanky into your one-damage-type team') }
+    if (theirs.n >= 2 && theirs.ap === 0 && t.ap && openLanes.length) { threat += 10; reasons.push('The magic damage their team still needs') }
+    if (theirs.n >= 2 && theirs.ad === 0 && t.ad && openLanes.length) { threat += 10; reasons.push('The physical damage their team still needs') }
+    if (theirs.engage >= 1 && t.dive >= 75 && (t.burst || t.sustained)) { threat += 6; reasons.push('Follows up their engage') }
+    if (myPool.has(id)) { threat -= 40; reasons.push('In your pool. You may want to pick it.') }
+    const score = Math.round((w.strength * strength + w.popularity * popularity + w.threat * clamp(threat)) / total)
+    if (main.tier <= 1) reasons.push(`${main.tier === 0 ? 'S+' : 'S'} tier ${main.lane}, ${pct(main.wr)} win rate`)
+    if (main.br >= 15) reasons.push(`Banned in ${pct(main.br)} of games`)
+    out.push({ id, score, row: main, reasons: reasons.slice(0, 3), parts: { strength, popularity, threat: clamp(threat) } })
+  }
+  out.sort((a, b) => b.score - a.score)
+  return out.slice(0, limit)
+}
