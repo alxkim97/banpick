@@ -204,7 +204,7 @@ export function recommendBans({ draft, side, role, rank, stats, pool = [], weigh
   const ids = new Set(stats.rows.filter((r) => r.rank === rank).map((r) => r.id))
   for (const id of ids) {
     const c = CHAMP[id]
-    if (!c || taken.has(id)) continue
+    if (!c || taken.has(id) || myPool.has(id)) continue // never suggest banning your own main / comfort pick
     const lanes = stats.lanesOf(rank, id).filter((r) => r.pr >= 1)
     if (!lanes.length) continue
     const main = lanes[0]
@@ -221,7 +221,6 @@ export function recommendBans({ draft, side, role, rank, stats, pool = [], weigh
     if (theirs.n >= 2 && theirs.ap === 0 && t.ap && openLanes.length) { threat += 10; reasons.push('The magic damage their team still needs') }
     if (theirs.n >= 2 && theirs.ad === 0 && t.ad && openLanes.length) { threat += 10; reasons.push('The physical damage their team still needs') }
     if (theirs.engage >= 1 && t.dive >= 75 && (t.burst || t.sustained)) { threat += 6; reasons.push('Follows up their engage') }
-    if (myPool.has(id)) { threat -= 40; reasons.push('In your pool. You may want to pick it.') }
     const score = Math.round((w.strength * strength + w.popularity * popularity + w.threat * clamp(threat)) / total)
     if (main.tier <= 1) reasons.push(`${main.tier === 0 ? 'S+' : 'S'} tier ${main.lane}, ${pct(main.wr)} win rate`)
     if (main.br >= 15) reasons.push(`Banned in ${pct(main.br)} of games`)

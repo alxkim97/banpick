@@ -56,10 +56,10 @@ test('bans skip lanes the enemy already filled and your own pool', () => {
   assert.ok(bans.length > 0)
   assert.ok(bans.every((b) => b.reasons.some((r) => r.startsWith('Enemy has already filled'))))
 
-  const before = recommendBans({ draft: emptyDraft(), side: 'blue', role: 'Mid', rank: '1', stats })
+  const before = recommendBans({ draft: emptyDraft(), side: 'blue', role: 'Mid', rank: '1', stats, limit: 60 })
   const id = before.find((b) => b.row.lane === 'Mid').id
-  const withPool = recommendBans({ draft: emptyDraft(), side: 'blue', role: 'Mid', rank: '1', stats, pool: [{ id, lane: 'Mid', comfort: 5, tag: 'main' }] })
-  assert.ok(!withPool.slice(0, 3).some((b) => b.id === id), 'own main should drop out of the top bans')
+  const withPool = recommendBans({ draft: emptyDraft(), side: 'blue', role: 'Mid', rank: '1', stats, limit: 60, pool: [{ id, lane: 'Mid', comfort: 5, tag: 'main' }] })
+  assert.ok(!withPool.some((b) => b.id === id), 'own main is never a ban suggestion')
 })
 
 test('draft orders cover all 20 slots once', () => {
