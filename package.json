@@ -1,6 +1,6 @@
 {
   "name": "banpick",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Banpick — Wild Rift ranked draft assistant (web + Windows app)",
   "author": "Alex Kim",

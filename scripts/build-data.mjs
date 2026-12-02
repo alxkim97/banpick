@@ -1,8 +1,11 @@
 // Rebuilds the bundled data the app ships with:
 //   src/data/champions.json      Wild Rift roster (Tencent hero list) + English names and art (Riot Data Dragon)
 //   src/data/stats-snapshot.json Today's Tencent rank statistics, used when live stats can't be reached
+//   src/data/hero-numbers.json   Tencent's champion numbers (base stats, ability values) for patch diffs
+//   src/data/patch-changes.json  What changed for each champion in the latest patch (after the 2nd patch seen)
 // Run with: npm run data   (re-run when a new champion is released)
-import { writeFileSync } from 'node:fs'
+import { writeFileSync, readFileSync, existsSync } from 'node:fs'
+import { heroNumbers, diffAll } from '../src/lib/patchDiff.js'
 import { TRAITS, guessTraitCode } from '../src/data/traits.js'
 
 const HERO_LIST = 'https://game.gtimg.cn/images/lgamem/act/lrlib/js/heroList/hero_list.js'
@@ -61,3 +64,32 @@ for (const lanes of Object.values(stats.data))
     lanes[lane] = rows.map((r) => Object.fromEntries(KEEP.map((k) => [k, r[k]])))
 writeFileSync(new URL('../src/data/stats-snapshot.json', import.meta.url), JSON.stringify(stats))
 console.log('stats-snapshot.json written')
+
+// ---- patch changes: compare Tencent's champion numbers with the last saved set ----
+// (hero-numbers.json is kept in the repo so the next patch can be diffed against it)
+const NUM_FILE = new URL('../src/data/hero-numbers.json', import.meta.url)
+const CHG_FILE = new URL('../src/data/patch-changes.json', import.meta.url)
+const numbers = {}
+let gameVersion = null
+for (const c of champions) {
+  try {
+    const f = await (await get(`https://game.gtimg.cn/images/lgamem/act/lrlib/js/hero/${c.heroId}.js`)).json()
+    numbers[c.id] = heroNumbers(f)
+    gameVersion ??= f.version
+  } catch (e) { console.warn('No numbers for', c.key, e.message) }
+}
+const prev = existsSync(NUM_FILE) ? JSON.parse(readFileSync(NUM_FILE, 'utf8')) : null
+if (prev && prev.version !== gameVersion) {
+  const champs = diffAll(prev.heroes, numbers)
+  writeFileSync(CHG_FILE, JSON.stringify({ from: prev.version, to: gameVersion, date: stats.data?.['0']?.['1']?.[0]?.dtstatdate ?? null, champions: champs }, null, 1))
+  console.log(`patch-changes.json: ${prev.version} → ${gameVersion}, ${Object.keys(champs).length} champions changed`)
+} else if (prev && JSON.stringify(prev.heroes) !== JSON.stringify(numbers)) {
+  // Same version label but numbers moved (a hotfix): diff against the saved set too.
+  const champs = diffAll(prev.heroes, numbers)
+  if (Object.keys(champs).length) {
+    writeFileSync(CHG_FILE, JSON.stringify({ from: `${prev.version} (earlier)`, to: gameVersion, date: stats.data?.['0']?.['1']?.[0]?.dtstatdate ?? null, champions: champs }, null, 1))
+    console.log(`patch-changes.json: hotfix, ${Object.keys(champs).length} champions changed`)
+  }
+} else if (!prev) console.log('hero-numbers.json: first save. Patch changes appear after the next game patch.')
+writeFileSync(NUM_FILE, JSON.stringify({ version: gameVersion, heroes: numbers }))
+console.log(`hero-numbers.json: ${Object.keys(numbers).length} champions, game version ${gameVersion}`)

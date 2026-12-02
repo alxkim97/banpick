@@ -139,3 +139,86 @@ test('champions without traits get a class-based guess', () => {
   const unknown = normalizeStats({ result: 0, data: { 1: { 1: [{ hero_id: 99999, win_rate_percent: '50' }] } } }).unknown
   assert.deepEqual(unknown, ['99999'])
 })
+
+// ---- v0.3.0 ----
+import { addSnapshot, compact, movers, reliability, rankGap, trends } from '../src/lib/history.js'
+import { diffAll, heroNumbers } from '../src/lib/patchDiff.js'
+import { draftAdvantage, duel } from '../src/lib/engine.js'
+
+// A copy of the stats with one champion's win rate moved, dated `date`.
+function shifted(date, id, lane, dwr) {
+  const raw = structuredClone(snapshot)
+  const POS = { Mid: '1', Baron: '2', Dragon: '3', Support: '4', Jungle: '5' }
+  for (const lanes of Object.values(raw.data)) for (const [pos, rows] of Object.entries(lanes)) for (const r of rows) {
+    r.dtstatdate = date
+    if (pos === POS[lane] && CHAMP[id]?.heroId == r.hero_id) r.win_rate_percent = String(+r.win_rate_percent + dwr)
+  }
+  return normalizeStats(raw)
+}
+
+test('trends and movers compare against an earlier snapshot', () => {
+  const old = shifted('20261101', 'ahri', 'Mid', -2)
+  const now = shifted('20261108', 'ahri', 'Mid', 0)
+  let h = addSnapshot([], compact(old))
+  h = addSnapshot(h, compact(now))
+  h = addSnapshot(h, compact(now)) // same day twice = one snapshot
+  assert.equal(h.length, 2)
+  const t = trends(h, now, '1', 'Mid', 7)
+  assert.ok(Math.abs(t.get('ahri').dwr - 2) < 1e-9)
+  const m = movers(h, now, '1', 'Mid', 7)
+  if (now.get('1', 'Mid', 'ahri').pr >= 1) assert.equal(m.up[0].id, 'ahri')
+  assert.equal(trends([], now, '1', 'Mid', 7).size, 0, 'no history, no trend')
+})
+
+test('reliability needs at least 3 days and flags steady champions', () => {
+  const days = ['20261101', '20261102', '20261103']
+  const h = days.slice(0, 2).reduce((acc, d) => addSnapshot(acc, compact(shifted(d, 'x', 'Mid', 0))), [])
+  const now = shifted(days[2], 'x', 'Mid', 0)
+  const r = reliability(h, now, '1', 'Mid', 7)
+  const top = now.slice('1', 'Mid').sort((a, b) => b.pr - a.pr)[0]
+  assert.equal(r.get(top.id).steady, true)
+  assert.equal(reliability([], now, '1', 'Mid', 7).size, 0)
+})
+
+test('rank gap lists champions better or worse at high rank', () => {
+  const g = rankGap(stats, 'Mid', '1', '3')
+  assert.ok(g.better.every((x) => x.diff >= 1) && g.worse.every((x) => x.diff <= -1))
+})
+
+test('patch diff turns Tencent numbers into buffs and nerfs', () => {
+  const file = (armor, cd, dmg) => ({ hero: { armor: String(armor * 10000), hp: '6900000' }, spells: [
+    { spellKey: 'passive', variTypeNum: '0' },
+    { spellKey: 'active', variTypeNum: '2', variType1: 'cd', variValue1: cd, variType2: '基础伤害', variValue2: dmg },
+  ] })
+  const before = { garen: heroNumbers(file(44, '9/8/8/7', '40/80/120/160')) }
+  const after = { garen: heroNumbers(file(46, '9/8/7/6', '40/80/120/160')), ahri: heroNumbers(file(30, '5', '10')) }
+  const d = diffAll(before, after)
+  assert.equal(d.garen.kind, 'buff')
+  assert.ok(d.garen.changes.some((c) => c.startsWith('Armor 44 → 46')))
+  assert.ok(d.garen.changes.some((c) => c.includes('Cooldown 9/8/8/7 → 9/8/7/6')))
+  assert.ok(!d.ahri, 'new champions are not reported as changed')
+  const nerf = diffAll(after, { garen: heroNumbers(file(46, '9/8/7/6', '30/70/110/150')) })
+  assert.equal(nerf.garen.kind, 'nerf')
+})
+
+test('draft advantage scores both teams on the same factors', () => {
+  let d = pick(emptyDraft(), 'blue', ['thresh', 'jinx', 'leesin', 'ahri', 'darius'])
+  assert.equal(draftAdvantage(d, stats, '1'), null, 'needs both teams')
+  d = pick(d, 'red', ['yasuo', 'nautilus', 'kaisa', 'viego', 'malphite'])
+  const a = draftAdvantage(d, stats, '1')
+  for (const s of ['blue', 'red']) {
+    assert.ok(a[s].total > 0 && a[s].total <= 100)
+    assert.ok(a[s].points.strength <= 56 && a[s].points.roles <= 36 && a[s].points.counters <= 20)
+  }
+  assert.equal(a.diff, a.blue.total - a.red.total)
+  // Malphite + Yasuo is a listed combo, so red gets synergy points over baseline.
+  assert.ok(a.red.points.synergy > Math.round(0.35 * 18))
+})
+
+test('duel sheet gives a verdict from counters and tips', () => {
+  const x = duel({ me: 'malphite', foe: 'yasuo', lane: 'Mid', rank: '1', stats })
+  assert.equal(x.verdict, 'Favoured')
+  assert.ok(x.tips.length >= 1 && x.curve.length === 3)
+  const y = duel({ me: 'yasuo', foe: 'malphite', lane: 'Mid', rank: '1', stats })
+  assert.equal(y.verdict, 'Hard matchup')
+})

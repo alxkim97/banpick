@@ -2,6 +2,7 @@
 import roster from '../data/champions.json' with { type: 'json' }
 import { TRAITS, guessTraitCode, parseTraits } from '../data/traits.js'
 import { COUNTERS, SYNERGY } from '../data/matchups.js'
+import patch from '../data/patch-changes.json' with { type: 'json' }
 
 export const LANES = ['Baron', 'Jungle', 'Mid', 'Dragon', 'Support']
 export const RANKS = [
@@ -39,6 +40,10 @@ for (const [k, partners, why] of SYNERGY) {
     if (!SYNERGIES.get(b).has(a)) SYNERGIES.get(b).set(a, why)
   }
 }
+// Latest patch changes from Tencent numbers (empty until a second patch has been seen).
+export const PATCH = patch
+export const patchOf = (id) => patch.champions?.[id] ?? null
+
 export const counters = (a, b) => !!COUNTERED_BY[b]?.has(a) // a is good into b
 export const synergyReason = (a, b) => SYNERGIES.get(a)?.get(b) ?? null
 

@@ -43,6 +43,31 @@ export function TierBadge({ tier }) {
   return <span className={`tier tier-${tier}`}>{TIERS[tier]}</span>
 }
 
+// Buffed / nerfed / adjusted this patch (from Tencent's numbers; hover for the changes).
+export function PatchBadge({ p }) {
+  if (!p) return null
+  const label = { buff: 'Buffed', nerf: 'Nerfed', adjusted: 'Adjusted' }[p.kind]
+  const mark = p.kind === 'buff' ? '▲' : p.kind === 'nerf' ? '▼' : '◆'
+  return <span className={`patch patch-${p.kind}`} title={p.changes.join('\n')}>{mark} {label}</span>
+}
+
+// Win-rate change since an earlier snapshot, e.g. ▲ 1.4
+export function Trend({ t, title }) {
+  if (!t || Math.abs(t.dwr) < 0.1) return <span className="trend flat" title={title}>–</span>
+  return <span className={`trend ${t.dwr > 0 ? 'up' : 'down'}`} title={title}>{t.dwr > 0 ? '▲' : '▼'} {Math.abs(t.dwr).toFixed(1)}</span>
+}
+
+// Horizontal 0-100 bar with a label, for score breakdowns.
+export function Bar({ label, value, kind = '' }) {
+  return (
+    <div className={`bar-row ${kind}`}>
+      <span className="bar-label">{label}</span>
+      <span className="bar-track"><span className="bar-fill" style={{ width: `${Math.max(2, Math.min(100, value))}%` }} /></span>
+      <span className="bar-val">{Math.round(value)}</span>
+    </div>
+  )
+}
+
 export function Score({ value }) {
   const hue = value >= 70 ? 'hi' : value >= 55 ? 'mid' : 'lo'
   return <span className={`score score-${hue}`}>{value}</span>

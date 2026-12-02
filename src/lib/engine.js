@@ -268,7 +268,7 @@ export function recommendPicks({ draft, side, role, rank, stats, pool = [], weig
       : x.enemy.risks[0] || x.ally.warn || (x.c.traits.blind < 62 && !laneOpponent && !normal ? 'Easy to counter-pick. Better picked late.' : null)
     return {
       id: x.c.id, label, score: x.score, row: x.row,
-      parts: { meta: x.meta, comfort: x.comfort, team: x.ally.score, enemy: x.enemy.score, blind: x.blind },
+      parts: { meta: x.meta, comfort: poolFor.size ? x.comfort : null, team: x.ally.score, enemy: x.enemy.score, blind: x.blind },
       reasons: [...new Set(reasons)].slice(0, 4), risk,
     }
   })
@@ -337,4 +337,96 @@ export function opPicks({ rank, stats, draft, pool = [], perLane = 3 }) {
       .sort((a, b) => b.score - a.score)
       .slice(0, perLane),
   }))
+}
+
+// ---- draft advantage (WR-META style factor report) -------------------------------
+// Not a win probability: a comparison of how complete and strong each draft is.
+export const ADV_FACTORS = [
+  ['strength', 'Meta strength', 56], ['roles', 'Role fit', 36], ['counters', 'Lane counters', 20],
+  ['synergy', 'Synergy', 18], ['traits', 'Composition', 10],
+]
+
+function draftSide(draft, side, stats, rank) {
+  const enemy = side === 'blue' ? 'red' : 'blue'
+  const ids = draft[side].picks.filter(Boolean)
+  if (!ids.length) return null
+  const lanes = assignLanes(draft[side].picks, stats, rank)
+  const foeLanes = assignLanes(draft[enemy].picks, stats, rank)
+  const rowOf = (id) => stats.get(rank, lanes[id], id) ?? stats.get('0', lanes[id], id)
+  const strength = ids.reduce((s, id) => s + metaScore(rowOf(id)), 0) / ids.length / 100
+  const fit = (pr = 0) => (pr >= 3 ? 1 : pr >= 1 ? 0.75 : pr >= 0.3 ? 0.4 : 0.1)
+  const roles = ids.reduce((s, id) => s + fit(rowOf(id)?.pr), 0) / ids.length
+  let won = 0, lost = 0
+  for (const id of ids) {
+    const foes = LANE_FOES[lanes[id]] ?? [lanes[id]]
+    for (const [fid, fl] of Object.entries(foeLanes)) {
+      if (!foes.includes(fl)) continue
+      if (counters(id, fid)) won += fl === lanes[id] ? 1 : 0.5
+      if (counters(fid, id)) lost += fl === lanes[id] ? 1 : 0.5
+    }
+  }
+  let pairs = 0
+  ids.forEach((a, i) => ids.slice(i + 1).forEach((b) => { if (synergyReason(a, b)) pairs++ }))
+  const warns = compWarnings(teamProfile(ids), teamProfile(draft[enemy].picks))
+  const parts = {
+    strength,
+    roles,
+    counters: clamp(0.5 + 0.15 * (won - lost), 0, 1),
+    synergy: Math.min(1, 0.35 + 0.3 * pairs),
+    traits: clamp(1 - 0.3 * warns.filter((w) => w.level === 'risk').length - 0.1 * warns.filter((w) => w.level === 'note').length, 0, 1),
+  }
+  const points = Object.fromEntries(ADV_FACTORS.map(([k, , max]) => [k, Math.round(parts[k] * max)]))
+  const total = Math.round((Object.values(points).reduce((a, b) => a + b, 0) / 140) * 100)
+  return { points, total, n: ids.length }
+}
+
+export function draftAdvantage(draft, stats, rank) {
+  if (!stats) return null
+  const blue = draftSide(draft, 'blue', stats, rank)
+  const red = draftSide(draft, 'red', stats, rank)
+  if (!blue || !red) return null
+  return { blue, red, diff: blue.total - red.total }
+}
+
+// ---- 1v1 duel sheet ------------------------------------------------------------
+const TRAIT_ROWS = [['poke', 'Poke'], ['burst', 'Burst'], ['sustained', 'Sustained damage'], ['engage', 'Engage'], ['cc', 'Crowd control'], ['peel', 'Peel'], ['frontline', 'Tankiness']]
+
+export function duel({ me, foe, lane, rank, stats }) {
+  const A = CHAMP[me], B = CHAMP[foe]
+  if (!A || !B) return null
+  const rowA = stats?.get(rank, lane, me) ?? stats?.lanesOf(rank, me)[0]
+  const rowB = stats?.get(rank, lane, foe) ?? stats?.lanesOf(rank, foe)[0]
+  const metaA = metaScore(rowA), metaB = metaScore(rowB)
+  const a = A.traits, b = B.traits
+  const curveA = champCurve(a), curveB = champCurve(b)
+  let verdict, tone
+  if (counters(me, foe) && !counters(foe, me)) { verdict = 'Favoured'; tone = 'good' }
+  else if (counters(foe, me) && !counters(me, foe)) { verdict = 'Hard matchup'; tone = 'bad' }
+  else if (metaA - metaB >= 15) { verdict = 'Slightly favoured'; tone = 'good' }
+  else if (metaB - metaA >= 15) { verdict = 'Slightly behind'; tone = 'bad' }
+  else { verdict = 'Even / skill matchup'; tone = 'even' }
+
+  const why = []
+  if (counters(me, foe)) why.push(`${A.name} is a known counter to ${B.name}.`)
+  if (counters(foe, me)) why.push(`${B.name} is a known counter to ${A.name}.`)
+  if (rowA && rowB) why.push(`This patch: ${A.name} ${rowA.wr.toFixed(1)}% vs ${B.name} ${rowB.wr.toFixed(1)}% win rate in ${rowA.lane === rowB.lane ? rowA.lane : 'their lanes'}.`)
+
+  const tips = []
+  if (curveA.early > curveB.early) tips.push('You are stronger early: trade hard and look for a kill before your opponent’s first item.')
+  else if (curveA.early < curveB.early) tips.push('They are stronger early: give up some farm, stay near your tower and wait for your spike.')
+  if (curveA.late > curveB.late) tips.push('You out-scale them: a quiet lane is a win for you. Avoid risky fights before 15 minutes.')
+  else if (curveA.late < curveB.late) tips.push('They out-scale you: use your lead early and help your team end before they come online.')
+  if (b.poke && !a.poke) tips.push('They poke: stand behind minions and only go in when their main spell is on cooldown.')
+  if (a.poke && !b.poke) tips.push('You out-range them: chip them down and push to deny their farm.')
+  if (b.burst && b.dive >= 75) tips.push('They have a big all-in: keep your escape or defensive spell ready and respect level 5.')
+  if (b.cc && a.dive >= 75 && !a.frontline) tips.push('Bait out their crowd control before you commit.')
+  if (b.sustained && !a.sustained && a.burst) tips.push('Short trades favour you; long fights favour them.')
+  if (!tips.length) tips.push('Even on paper: wave control and jungle help will decide this lane.')
+
+  return {
+    A, B, rowA, rowB, metaA, metaB, verdict, tone, why, tips: tips.slice(0, 4),
+    curve: PHASES.map(([k, label]) => ({ k, label, a: curveA[k], b: curveB[k] })),
+    traits: [['dmg', 'Damage type', a.dmg, b.dmg], ['dive', 'Dive threat', a.dive, b.dive], ['blind', 'Blind-pick safety', a.blind, b.blind],
+      ...TRAIT_ROWS.map(([k, label]) => [k, label, !!a[k], !!b[k]])],
+  }
 }

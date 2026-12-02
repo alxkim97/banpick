@@ -1,13 +1,16 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { GUESSED, formatStatDate } from './lib/data.js'
 import { emptyDraft } from './lib/draft.js'
 import { DEFAULT_WEIGHTS } from './lib/engine.js'
 import { useStats, useStored } from './lib/store.js'
+import { addSnapshot, compact } from './lib/history.js'
 import DraftView from './components/DraftView.jsx'
 import TierList from './components/TierList.jsx'
 import PoolView from './components/PoolView.jsx'
+import DuelView from './components/DuelView.jsx'
 
-const TABS = [['draft', 'Draft'], ['tiers', 'Tier list'], ['pool', 'My pool']]
+const TABS = [['draft', 'Draft'], ['duel', 'Duel'], ['tiers', 'Tier list'], ['pool', 'My pool']]
+const TAB_PARAM = new URLSearchParams(location.search).get('tab') // ?tab=duel opens a tab (screenshots, links)
 const DEFAULT_SETTINGS = { side: 'blue', role: 'Mid', rank: '1', mode: 'ranked' }
 
 // ?demo or #demo opens a half-finished sample draft (handy for a first look).
@@ -25,6 +28,10 @@ export default function App() {
   const [weights, setWeights] = useStored('weights', DEFAULT_WEIGHTS)
   const { stats, source, loading, error, refresh } = useStats()
   const [toast, setToast] = useState(null)
+  // One snapshot per stats day on this device, for trends and reliability.
+  const [history, setHistory] = useStored('history', [])
+  useEffect(() => { if (stats?.date) setHistory((h) => addSnapshot(h, compact(stats))) }, [stats?.date])
+  useEffect(() => { if (TAB_PARAM && TABS.some(([k]) => k === TAB_PARAM)) setTab(TAB_PARAM) }, [])
 
   const addToPool = (id, lane) => {
     if (pool.some((p) => p.id === id && p.lane === lane)) return
@@ -68,8 +75,9 @@ export default function App() {
 
       <NewChampNotice stats={stats} />
       <main className="main">
-        {tab === 'draft' && <DraftView settings={settings} setSettings={setSettings} draft={draft} setDraft={setDraft} stats={stats} pool={pool} weights={weights} />}
-        {tab === 'tiers' && <TierList settings={settings} setSettings={setSettings} stats={stats} pool={pool} onAddToPool={addToPool} />}
+        {tab === 'draft' && <DraftView settings={settings} setSettings={setSettings} draft={draft} setDraft={setDraft} stats={stats} pool={pool} weights={weights} history={history} />}
+        {tab === 'duel' && <DuelView settings={settings} setSettings={setSettings} stats={stats} draft={draft} />}
+        {tab === 'tiers' && <TierList settings={settings} setSettings={setSettings} stats={stats} pool={pool} onAddToPool={addToPool} history={history} />}
         {tab === 'pool' && <PoolView settings={settings} stats={stats} pool={pool} setPool={setPool} weights={weights} setWeights={setWeights} onRestore={restore} />}
       </main>
 

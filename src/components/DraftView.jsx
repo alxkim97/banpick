@@ -1,19 +1,23 @@
 // The draft screen: broadcast-style board, suggestions, team comparison.
 import { useEffect, useMemo, useState } from 'react'
-import { CHAMP, LANES, RANKS, rankLabel } from '../lib/data.js'
+import { CHAMP, LANES, RANKS, patchOf, rankLabel } from '../lib/data.js'
 import { MODES, emptyDraft, filledCount, nextStep, sameSlot, setSlot, slotLabel, slotValue, swapPicks } from '../lib/draft.js'
-import { PHASES, assignLanes, compWarnings, opPicks, powerCurve, recommendBans, recommendPicks, teamIdentity, teamProfile } from '../lib/engine.js'
-import { ChampIcon, LaneIcon, Score, TierBadge } from './bits.jsx'
+import { ADV_FACTORS, PHASES, assignLanes, compWarnings, draftAdvantage, opPicks, powerCurve, recommendBans, recommendPicks, teamIdentity, teamProfile } from '../lib/engine.js'
+import { reliability } from '../lib/history.js'
+import { shareDraftImage } from '../lib/share.js'
+import { Bar, ChampIcon, LaneIcon, PatchBadge, Score, TierBadge } from './bits.jsx'
 import Picker from './Picker.jsx'
 
 const SIDE_NAME = { blue: 'Blue side', red: 'Red side' }
 
-export default function DraftView({ settings, setSettings, draft, setDraft, stats, pool, weights }) {
+export default function DraftView({ settings, setSettings, draft, setDraft, stats, pool, weights, history: snaps = [] }) {
   const { side, role, rank, mode, timer = false } = settings
   const M = MODES[mode] ?? MODES.ranked
   const [history, setHistory] = useState([])
   const [future, setFuture] = useState([]) // redo stack
   const [picking, setPicking] = useState(null) // slot being edited in the picker
+  const [pickQuery, setPickQuery] = useState('') // letters typed on the board before the picker opened
+  const [shareMsg, setShareMsg] = useState(null)
   const [pickRole, setPickRole] = useState(null) // pick-suggestion lane override
   const [dragFrom, setDragFrom] = useState(null) // { side, i } of a pick card being dragged
   const step = nextStep(draft, mode, side)
@@ -54,13 +58,22 @@ export default function DraftView({ settings, setSettings, draft, setDraft, stat
   const reset = () => change(emptyDraft())
   const swapCards = (s, i, j) => { if (i !== j) change(swapPicks(draft, s, i, j)) }
 
-  // Ctrl+Z undo, Ctrl+Y / Ctrl+Shift+Z redo (not while typing in a field or with the picker open).
+  // Keyboard drafting (not while typing in a field or with the picker open):
+  //   letters  open the picker for the current step with that search typed (Enter locks the top result)
+  //   1–5      set your role (Baron, Jungle, Mid, Dragon, Support)
+  //   Ctrl+Z undo, Ctrl+Y / Ctrl+Shift+Z redo
   useEffect(() => {
     const onKey = (e) => {
-      if (picking || !(e.ctrlKey || e.metaKey) || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return
+      if (picking || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return
       const k = e.key.toLowerCase()
-      if (k === 'z' && !e.shiftKey) { e.preventDefault(); undo() }
-      else if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); redo() }
+      if (e.ctrlKey || e.metaKey) {
+        if (k === 'z' && !e.shiftKey) { e.preventDefault(); undo() }
+        else if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); redo() }
+        return
+      }
+      if (e.altKey) return
+      if (/^[1-5]$/.test(k)) { setSettings((x) => ({ ...x, role: LANES[+k - 1] })); setPickRole(null); return }
+      if (/^[a-z]$/.test(k) && step) { e.preventDefault(); setPickQuery(e.key); setPicking(step) }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -72,6 +85,17 @@ export default function DraftView({ settings, setSettings, draft, setDraft, stat
   const bans = useMemo(() => (M.noBans ? [] : recommendBans({ ...ctx, role })), [draft, side, role, rank, stats, pool, weights, mode])
   const picks = useMemo(() => recommendPicks(ctx), [draft, side, suggestRole, rank, stats, pool, weights, mode])
   const op = useMemo(() => (M.blind ? opPicks({ rank, stats, draft, pool }) : []), [draft, rank, stats, pool, mode])
+  // Steady = strong on most of the last 7 days (needs a few saved daily snapshots).
+  const steadyIn = useMemo(() => (M.blind ? Object.fromEntries(LANES.map((l) => [l, reliability(snaps, stats, rank, l, 7)])) : {}), [snaps, stats, rank, mode])
+  const advantage = useMemo(() => draftAdvantage(draft, stats, rank), [draft, stats, rank])
+
+  const share = async () => {
+    try {
+      const how = await shareDraftImage({ draft, side, rank, mode, lanes, advantage, myPlan: teamIdentity(teamProfile(draft[side].picks)) })
+      setShareMsg(how === 'copied' ? 'Image copied. Paste it into Discord or LINE.' : 'Image saved.')
+    } catch (e) { setShareMsg(`Could not make the image: ${e.message}`) }
+    setTimeout(() => setShareMsg(null), 3000)
+  }
 
   // Where a suggestion lands: the current step if it's ours and the right kind, else our first empty slot.
   const target = (kind) => {
@@ -156,7 +180,10 @@ export default function DraftView({ settings, setSettings, draft, setDraft, stat
             <button className="btn small ghost" onClick={redo} disabled={!future.length} title="Redo (Ctrl+Y)">Redo</button>
             <button className="btn small ghost" onClick={swap} title="Switch which side you are on">Swap side</button>
             <button className="btn small ghost" onClick={reset} disabled={!filledCount(draft)}>Reset</button>
+            <button className="btn small ghost" onClick={share} disabled={!filledCount(draft)} title="Copy the draft as an image to share">Share</button>
           </div>
+          {shareMsg && <div className="share-msg">{shareMsg}</div>}
+          <div className="kbd-hint" title="Type a champion name to pick or ban it. 1–5 sets your role. Ctrl+Z / Ctrl+Y undo and redo.">Type a name to pick · <kbd>1</kbd>–<kbd>5</kbd> role</div>
         </div>
         <TeamColumn side="red" draft={draft} step={step} mySide={side} myRole={role} lanes={lanes.red} onSlot={setPicking} noBans={M.noBans} dnd={dnd} />
       </section>
@@ -174,7 +201,11 @@ export default function DraftView({ settings, setSettings, draft, setDraft, stat
                       <ChampIcon id={x.id} size={34} />
                       <span className="op-text">
                         <span className="op-name">{CHAMP[x.id].name}{x.mine && <span className="op-mine" title="In your pool">★</span>}</span>
-                        <span className="op-stats"><TierBadge tier={x.row.tier} /> {x.row.wr.toFixed(1)}%</span>
+                        <span className="op-stats">
+                          <TierBadge tier={x.row.tier} /> {x.row.wr.toFixed(1)}%
+                          {steadyIn[lane]?.get(x.id)?.steady && <span className="steady" title="Strong on most of the last 7 days">Steady</span>}
+                          {patchOf(x.id) && <PatchBadge p={patchOf(x.id)} />}
+                        </span>
                       </span>
                     </button>
                   ))}
@@ -213,6 +244,7 @@ export default function DraftView({ settings, setSettings, draft, setDraft, stat
         </Panel>
 
         <Panel title="Team comparison" sub="Your team vs. theirs">
+          {advantage && <AdvantageReport adv={advantage} mySide={side} />}
           <CompareBars blue={side === 'blue' ? mine : theirs} red={side === 'blue' ? theirs : mine} mySide={side} />
           {(myPlan || theirPlan) && (
             <div className="plans">
@@ -235,9 +267,10 @@ export default function DraftView({ settings, setSettings, draft, setDraft, stat
           locked={locked}
           current={slotValue(draft, picking)}
           initialLane={picking.kind === 'picks' && picking.side === side && !slotValue(draft, picking) ? role : 'All'}
+          initialQuery={pickQuery}
           onPick={(id) => { if (id !== slotValue(draft, picking)) commit(picking, id) }}
           onClear={() => commit(picking, null)}
-          onClose={() => setPicking(null)}
+          onClose={() => { setPicking(null); setPickQuery('') }}
         />
       )}
     </div>
@@ -321,6 +354,34 @@ function Panel({ title, sub, extra, children }) {
   )
 }
 
+// Score breakdown shown under each suggestion (each part is 0-100 before weighting).
+const PICK_PARTS = [['meta', 'Meta strength'], ['team', 'Team fit'], ['enemy', 'Vs their team'], ['comfort', 'Your comfort'], ['blind', 'Blind safety']]
+const BAN_PARTS = [['strength', 'Strength'], ['popularity', 'Popularity'], ['threat', 'Threat to you']]
+
+// Whole-draft comparison: factor points per team (not a win probability).
+function AdvantageReport({ adv, mySide }) {
+  const enemy = mySide === 'blue' ? 'red' : 'blue'
+  const me = adv[mySide], them = adv[enemy]
+  const diff = me.total - them.total
+  const verdict = Math.abs(diff) < 3 ? 'Even drafts' : diff > 0 ? `Your draft is ahead by ${diff}` : `Their draft is ahead by ${-diff}`
+  return (
+    <div className={`advantage ${diff >= 3 ? 'good' : diff <= -3 ? 'bad' : ''}`}>
+      <div className="adv-head">
+        <span className={`adv-total side-${mySide}`}>{me.total}</span>
+        <span className="adv-verdict">{verdict}<small>Draft score, not a win chance</small></span>
+        <span className={`adv-total side-${enemy}`}>{them.total}</span>
+      </div>
+      {ADV_FACTORS.map(([k, label, max]) => (
+        <div className="adv-row" key={k}>
+          <span className={`adv-bar side-${mySide}`}><i style={{ width: `${(me.points[k] / max) * 100}%` }} /></span>
+          <span className="adv-label">{label}<small>{me.points[k]}–{them.points[k]} / {max}</small></span>
+          <span className={`adv-bar side-${enemy} rev`}><i style={{ width: `${(them.points[k] / max) * 100}%` }} /></span>
+        </div>
+      ))}
+    </div>
+  )
+}
+
 function SuggestionRow({ rank, item, kind, label, actionLabel, disabled, onAct }) {
   const [open, setOpen] = useState(rank === 1)
   const c = CHAMP[item.id]
@@ -333,6 +394,7 @@ function SuggestionRow({ rank, item, kind, label, actionLabel, disabled, onAct }
           <div className="sugg-title">
             <span className="sugg-name">{c.name}</span>
             {label && <span className={`label label-${kind}`}>{label}</span>}
+            <PatchBadge p={patchOf(item.id)} />
           </div>
           <div className="sugg-stats">
             <TierBadge tier={item.row.tier} />
@@ -350,6 +412,9 @@ function SuggestionRow({ rank, item, kind, label, actionLabel, disabled, onAct }
           <ul>{item.reasons.map((r) => <li key={r}>{r}</li>)}</ul>
           {item.risk && <p className="risk">⚠ {item.risk}</p>}
           {c.traits.guessed && <p className="risk">New champion: draft traits are guessed from its class until someone rates it.</p>}
+          <div className="score-bars">
+            {(kind === 'pick' ? PICK_PARTS : BAN_PARTS).filter(([k]) => item.parts?.[k] != null).map(([k, l]) => <Bar key={k} label={l} value={item.parts[k]} />)}
+          </div>
         </div>
       )}
     </div>

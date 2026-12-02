@@ -3,13 +3,13 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { CHAMPIONS, LANES, matchesSearch } from '../lib/data.js'
 import { ChampIcon, LaneIcon, TierBadge } from './bits.jsx'
 
-export default function Picker({ title, accent = 'gold', rank, stats, locked = {}, initialLane = 'All', current, onPick, onClear, onClose, keepOpen = false, selected }) {
-  const [q, setQ] = useState('')
+export default function Picker({ title, accent = 'gold', rank, stats, locked = {}, initialLane = 'All', initialQuery = '', current, onPick, onClear, onClose, keepOpen = false, selected }) {
+  const [q, setQ] = useState(initialQuery)
   const [lane, setLane] = useState(initialLane)
   const input = useRef(null)
 
+  useEffect(() => { input.current?.focus() }, [])
   useEffect(() => {
-    input.current?.focus()
     const onKey = (e) => { if (e.key === 'Escape') onClose() }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
