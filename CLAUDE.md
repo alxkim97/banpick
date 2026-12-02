@@ -3,7 +3,7 @@
 Wild Rift draft assistant: React 19 + Vite 8, web (Vercel) and Windows (Electron 44) from the same code. See README.md for how it works and the commands.
 
 ## Status
-- v0.2.0 pushed 2026-11-26 (web live via Vercel). Not released as a Windows installer.
+- v0.2.0 pushed 2026-11-26 (web live via Vercel).
 - v0.3.0 (2026-12-02): score bars, draft score (`draftAdvantage`), keyboard drafting, share image (`src/lib/share.js`), Duel tab (`duel` in engine.js, `DuelView.jsx`), trends / Steady / rank gap (`src/lib/history.js`, Tier list), patch badges (`src/lib/patchDiff.js`, data script). See git log for whether it is pushed.
 
 ## Data sources (researched 2026-12-02, don't repeat the hunt)
@@ -13,7 +13,7 @@ Wild Rift draft assistant: React 19 + Vite 8, web (Vercel) and Windows (Electron
 - WildriftAlpha forbids scraping/reuse. Don't pull data from it.
 
 ## Open decisions
-- **Auto-update needs a public place for releases.** The repo `alxkim97/banpick` is PRIVATE, so installed apps can't read its releases. Options: make the repo public, or publish releases to a separate public repo (change `build.publish.repo` in package.json and the `gh release create` target in `scripts/publish-release.mjs`). The v0.1.0 install has no updater, so it needs one manual install anyway.
+- ~~Auto-update needs a public place~~ — DECIDED 2026-12-02: repo `alxkim97/banpick` made PUBLIC. v0.3.0 Windows installer released: https://github.com/alxkim97/banpick/releases/tag/v0.3.0 . The v0.1.0 install has no updater, so it needs one manual install of v0.3.0; later installs update themselves. Release = `npm run release`.
 - Patch badges need `npm run data` after each game patch (hero-numbers.json was first saved at game version 7.3 on 2026-12-02).
 
 ## Gotchas
